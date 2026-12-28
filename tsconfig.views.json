@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "vite/client",
+      "svelte"
+    ],
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.views.tsbuildinfo"
+  },
+  "include": [
+    "src/views/**/*.ts",
+    "src/views/**/*.tsx",
+    "src/views/**/*.svelte",
+    "src/views/**/*.vue",
+    "src/report/types.ts",
+    "src/report/derive.ts"
+  ]
+}

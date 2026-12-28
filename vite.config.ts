@@ -1,0 +1,17 @@
+import {defineConfig} from 'vite'
+import {svelte} from '@sveltejs/vite-plugin-svelte'
+import {bilimusic} from '@bilimusic/vite-bmplugin'
+
+export default defineConfig({
+  build: {
+    // 避免 Vite 注入的 modulepreload polyfill 被审核扫描误判为可疑代码
+    modulePreload: {polyfill: false}
+  },
+  plugins: [
+    svelte(), bilimusic({
+      // Defaults: entry ./src/main.ts -> code/main.js, views under ./src/views.
+      entry: './src/main.ts',
+      views: './src/views'
+    })
+  ]
+})

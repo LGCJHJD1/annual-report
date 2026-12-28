@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>年度听歌报告</title>
+    <script>
+      // 车机基线 WebView 66 没有 Array.prototype.flatMap，需在模块脚本执行前补齐
+      if (!Array.prototype.flatMap) {
+        Object.defineProperty(Array.prototype, 'flatMap', {
+          configurable: true,
+          writable: true,
+          value: function flatMap(callback, thisArg) {
+            if (this == null) throw new TypeError('Array.prototype.flatMap called on null or undefined')
+            if (typeof callback !== 'function') throw new TypeError('callback is not a function')
+            var result = []
+            for (var index = 0; index < this.length; index += 1) {
+              if (!(index in this)) continue
+              var mapped = callback.call(thisArg, this[index], index, this)
+              if (Array.isArray(mapped)) {
+                for (var inner = 0; inner < mapped.length; inner += 1) result.push(mapped[inner])
+              } else {
+                result.push(mapped)
+              }
+            }
+            return result
+          }
+        })
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

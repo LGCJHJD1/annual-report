@@ -1,0 +1,46 @@
+{
+  "name": "bilimusic-annual-report",
+  "version": "0.1.1",
+  "private": true,
+  "description": "像网易云、QQ 音乐年度报告一样回顾 BiliMusic 年度听歌足迹，支持年度歌单、歌手排行、听歌日历与分享长图。",
+  "type": "module",
+  "packageManager": "bun@1.4.2",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite --config vite.preview.config.js",
+    "build": "vite build --mode production",
+    "plugin:build": "vite build --mode production",
+    "test": "vitest run",
+    "plugin:test": "vitest run",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.views.json && tsc -b tsconfig.backend.json tsconfig.node.json",
+    "plugin:publish": "vite-bmplugin publish",
+    "preview": "vite --config vite.preview.config.js",
+    "mock": "bun scripts/mock-host.ts"
+  },
+  "dependencies": {
+    "@bilimusic/plugin-sdk": "1.5.0",
+    "svelte": "^5.60.2"
+  },
+  "devDependencies": {
+    "@bilimusic/plugin-tools": "1.3.0",
+    "@types/node": "24.19.4",
+    "@bilimusic/vite-bmplugin": "0.3.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "author": "LGCJHJD",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LGCJHJD/annual-report.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LGCJHJD/annual-report/issues"
+  },
+  "homepage": "https://github.com/LGCJHJD/annual-report#readme",
+  "license": "MIT"
+}
