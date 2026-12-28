@@ -150,6 +150,12 @@ function buildMockReport(year: number): RawReport {
     }))
   }
 
+  const downloadArtists = artists.slice(0, 5).map((item, index) => ({
+    label: item.label ?? '未知歌手',
+    songs: Math.max(1, Math.round((item.plays ?? 1) / 45)),
+    durationMs: Math.round(item.durationMs * 0.4)
+  }))
+
   return {
     year,
     summary: [],
@@ -157,6 +163,7 @@ function buildMockReport(year: number): RawReport {
     tracks,
     artists,
     selfSnapshot,
+    downloadArtists,
     monthlyArtists,
     seasonTracks,
     seasonProfiles,

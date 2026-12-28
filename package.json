@@ -1,6 +1,6 @@
 {
   "name": "bilimusic-annual-report",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "像网易云、QQ 音乐年度报告一样回顾 BiliMusic 年度听歌足迹，支持年度歌单、歌手排行、听歌日历与分享长图。",
   "type": "module",

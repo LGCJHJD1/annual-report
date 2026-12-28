@@ -7,7 +7,7 @@ import type {
   SeasonTrackRow,
   SelfSnapshot
 } from '../report/types.ts'
-import type {ParsedSong} from './parse.ts'
+import {parseBilibiliSong, type ParsedSong} from './parse.ts'
 
 export const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DAY_MS = 86_400_000
@@ -22,6 +22,7 @@ export type TrackMeta = {
   videoTitle?: string
   uploader?: string
   coverUrl?: string
+  chapters?: {from: number; to: number; title: string}[]
   parsedBy?: string
   recognized: boolean
   durationMs?: number
@@ -149,6 +150,7 @@ export function mergeMeta(existing: TrackMeta, incoming: TrackMeta): TrackMeta {
     videoTitle: incoming.videoTitle || existing.videoTitle,
     uploader: incoming.uploader || existing.uploader,
     coverUrl: incoming.coverUrl || existing.coverUrl,
+    chapters: incoming.chapters?.length ? incoming.chapters : existing.chapters,
     parsedBy: incoming.parsedBy || existing.parsedBy,
     recognized: existing.recognized || incoming.recognized,
     durationMs: incoming.durationMs ?? existing.durationMs
@@ -197,6 +199,19 @@ function resolvedArtist(meta: TrackMeta): string {
   return name
 }
 
+function normalizeMetaForOutput(meta: TrackMeta): TrackMeta {
+  const currentArtist = resolvedArtist(meta)
+  if (meta.recognized && currentArtist) return meta
+  const parsed = parseBilibiliSong({title: meta.title || meta.song || '', desc: '', uploader: '', tags: []})
+  if (!parsed.song && parsed.artists.length === 0) return meta
+  return {
+    ...meta,
+    song: parsed.song || meta.song,
+    artist: currentArtist || parsed.artists.join(' / '),
+    recognized: true
+  }
+}
+
 function aggregateBuckets(buckets: MonthBucket[]): Map<string, AggregatedTrack> {
   const tracks = new Map<string, AggregatedTrack>()
   for (const bucket of buckets) {
@@ -204,11 +219,11 @@ function aggregateBuckets(buckets: MonthBucket[]): Map<string, AggregatedTrack> 
       if ((entry.seconds ?? 0) <= 0 && (entry.plays ?? 0) <= 0) continue
       const existing = tracks.get(key)
       if (existing) {
-        existing.meta = mergeMeta(existing.meta, entry)
+        existing.meta = normalizeMetaForOutput(mergeMeta(existing.meta, entry))
         existing.seconds += entry.seconds
         existing.plays += entry.plays
       } else {
-        tracks.set(key, {meta: {...entry}, seconds: entry.seconds, plays: entry.plays})
+        tracks.set(key, {meta: normalizeMetaForOutput({...entry}), seconds: entry.seconds, plays: entry.plays})
       }
     }
   }
@@ -315,12 +330,13 @@ export function buildSelfSnapshot(buckets: MonthBucket[]): SelfSnapshot | null {
   }
 }
 
-export function buildMetaLookup(buckets: MonthBucket[]): Map<string, {song: string; artist: string; coverUrl?: string}> {
-  const map = new Map<string, {song: string; artist: string; coverUrl?: string}>()
+export function buildMetaLookup(buckets: MonthBucket[]): Map<string, {song: string; artist: string; coverUrl?: string; chapters?: {from: number; to: number; title: string}[]}> {
+  const map = new Map<string, {song: string; artist: string; coverUrl?: string; chapters?: {from: number; to: number; title: string}[]}>()
   for (const bucket of buckets) {
     for (const entry of Object.values(bucket.tracks)) {
-      const song = (entry.song || entry.title || entry.videoTitle || '').trim()
-      const artist = resolvedArtist(entry)
+      const normalized = normalizeMetaForOutput(entry)
+      const song = (normalized.song || normalized.title || normalized.videoTitle || '').trim()
+      const artist = resolvedArtist(normalized)
       const coverUrl = entry.coverUrl
       if (!song && !artist && !coverUrl) continue
       const keys = [entry.title, entry.song, entry.videoTitle]
@@ -331,7 +347,8 @@ export function buildMetaLookup(buckets: MonthBucket[]): Map<string, {song: stri
         map.set(key, {
           song: song || existing.song,
           artist: artist || existing.artist,
-          ...(coverUrl || existing.coverUrl ? {coverUrl: coverUrl || existing.coverUrl} : {})
+          ...(coverUrl || existing.coverUrl ? {coverUrl: coverUrl || existing.coverUrl} : {}),
+          ...(normalized.chapters?.length || existing.chapters?.length ? {chapters: normalized.chapters?.length ? normalized.chapters : existing.chapters} : {})
         })
       }
     }

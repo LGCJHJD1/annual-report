@@ -2,9 +2,9 @@ import {PluginError} from '@bilimusic/plugin-sdk'
 import type {Json, Sdk} from '@bilimusic/plugin-sdk'
 import {registerCommands} from 'virtual:bmplugin/commands'
 import {currentYear, loadYearReport, yearBounds} from './report/stats.ts'
-import type {RawReport, RawStatRow, SelfSnapshot, SnapshotTrack} from './report/types.ts'
+import type {DownloadArtistRow, RawReport, RawStatRow} from './report/types.ts'
 import {parseBilibiliSong} from './selfstats/parse.ts'
-import {buildMetaLookup, buildSelfSnapshot} from './selfstats/model.ts'
+import {buildMetaLookup} from './selfstats/model.ts'
 import {loadAllSelfStatsBuckets, startSelfStatsTracker, type SelfStatsTracker} from './selfstats/tracker.ts'
 
 const WRITE_CHUNK_BYTES = 512 * 1024
@@ -47,7 +47,7 @@ function readFilename(payload: unknown, year: number): string {
   return `BiliMusic-年度听歌报告-${year}.png`
 }
 
-type MetaLookup = Map<string, {song: string; artist: string; coverUrl?: string}>
+type MetaLookup = Map<string, {song: string; artist: string; coverUrl?: string; chapters?: {from: number; to: number; title: string}[]}>
 
 function normalizeKey(value: string): string {
   return value.trim().toLowerCase()
@@ -60,6 +60,7 @@ function enrichTrackRow(row: RawStatRow, lookup: MetaLookup): void {
   if (known) {
     if (known.song) row.label = known.song
     if (known.coverUrl) row.artworkUrl = known.coverUrl
+    if (known.chapters && known.chapters.length > 1) row.compilation = known.chapters.map(chapter => chapter.title)
   } else if (/[《》|｜]/u.test(label)) {
     // 宿主未匹配到曲目元数据时可能直接把视频标题作为歌名，这里用标题规则清洗
     const parsed = parseBilibiliSong({title: label, desc: '', uploader: '', tags: []})
@@ -87,17 +88,6 @@ function enrichReportWithSelfMeta(report: RawReport, lookup: MetaLookup): void {
   }
 }
 
-function enrichSnapshot(snapshot: SelfSnapshot, lookup: MetaLookup): void {
-  for (const track of snapshot.topTracks) {
-    const known = lookup.get(normalizeKey(track.label))
-    if (known) {
-      if (known.song) track.label = known.song
-      if (known.artist && !track.artist) track.artist = known.artist
-      if (known.coverUrl && !track.artworkUrl) track.artworkUrl = known.coverUrl
-    }
-  }
-}
-
 async function attachArtworkRefs(sdk: Sdk, report: RawReport): Promise<void> {
   const cache = new Map<string, string | undefined>()
   const apply = async (row: {artworkUrl?: string; artworkRef?: string}): Promise<void> => {
@@ -117,29 +107,92 @@ async function attachArtworkRefs(sdk: Sdk, report: RawReport): Promise<void> {
   for (const entry of report.seasonTracks ?? []) {
     if (entry.track) await apply(entry.track)
   }
-  for (const track of report.selfSnapshot?.topTracks ?? []) await apply(track as SnapshotTrack)
+}
+
+function rebuildArtistsIfMissing(report: RawReport, lookup: MetaLookup): void {
+  const totalTrackMs = report.tracks.reduce((sum, row) => sum + row.durationMs, 0)
+  const hostUnmatchedShare = report.unmatchedArtist && totalTrackMs > 0
+    ? report.unmatchedArtist.durationMs / totalTrackMs
+    : 0
+  // 宿主歌手榜为空或大部分播放未匹配时，按曲目标题/自建元数据重建
+  if ((report.artists?.length ?? 0) > 0 && hostUnmatchedShare < 0.3) return
+  const totals = new Map<string, {plays: number; durationMs: number}>()
+  let unmatchedPlays = 0
+  let unmatchedMs = 0
+  for (const row of report.tracks) {
+    const label = (row.label ?? '').trim()
+    if (!label) continue
+    const known = lookup.get(normalizeKey(label))
+    let artists = known?.artist
+      ? known.artist.replace(/／/g, '/').split('/').map(name => name.trim()).filter(Boolean)
+      : []
+    if (artists.length === 0) {
+      artists = parseBilibiliSong({title: label, desc: '', uploader: '', tags: []}).artists
+    }
+    if (artists.length === 0) {
+      unmatchedPlays += row.plays ?? 0
+      unmatchedMs += row.durationMs
+      continue
+    }
+    for (const name of artists) {
+      const item = totals.get(name) ?? {plays: 0, durationMs: 0}
+      item.plays += row.plays ?? 0
+      item.durationMs += row.durationMs
+      totals.set(name, item)
+    }
+  }
+  if (totals.size === 0) return
+  report.artists = [...totals.entries()]
+    .map(([name, item]) => ({id: 'parsed:artist:' + name, label: name, plays: item.plays, durationMs: item.durationMs}))
+    .sort((left, right) => right.durationMs - left.durationMs)
+  report.unmatchedArtist = unmatchedPlays > 0 || unmatchedMs > 0
+    ? {id: 'artist:unknown', plays: Math.round(unmatchedPlays), durationMs: Math.round(unmatchedMs)}
+    : null
+}
+
+async function loadDownloadArtists(sdk: Sdk): Promise<DownloadArtistRow[]> {
+  try {
+    const items: Awaited<ReturnType<Sdk['downloads']['list']>>['items'] = []
+    let cursor: string | undefined
+    for (let pageIndex = 0; pageIndex < 30; pageIndex += 1) {
+      const page = await sdk.downloads.list({status: 'completed', ...(cursor ? {cursor} : {})})
+      items.push(...page.items)
+      if (!page.next) break
+      cursor = page.next
+    }
+    const totals = new Map<string, {songs: number; durationMs: number}>()
+    for (const item of items) {
+      if (item.removed || !item.track) continue
+      const name = (item.track.artist ?? '').trim() || '未知歌手'
+      const entry = totals.get(name) ?? {songs: 0, durationMs: 0}
+      entry.songs += 1
+      entry.durationMs += item.track.durationMs ?? 0
+      totals.set(name, entry)
+    }
+    return [...totals.entries()]
+      .map(([label, value]) => ({label, songs: value.songs, durationMs: Math.round(value.durationMs)}))
+      .sort((left, right) => right.songs - left.songs || right.durationMs - left.durationMs)
+  } catch {
+    return []
+  }
 }
 
 async function loadReport(sdk: Sdk, year: number): Promise<Json> {
   if (tracker) await tracker.flush()
 
-  let snapshot: SelfSnapshot | null = null
   let lookup: MetaLookup = new Map()
   try {
     const buckets = await loadAllSelfStatsBuckets(sdk)
-    snapshot = buildSelfSnapshot(buckets)
     lookup = buildMetaLookup(buckets)
   } catch {
-    snapshot = null
+    lookup = new Map()
   }
 
-  // 年度主数据始终使用宿主统计（全年、跨端连续），自建记录单独展示
+  // 年度主数据始终使用宿主统计（全年、跨端连续）
   const report = await loadYearReport(sdk, year)
+  rebuildArtistsIfMissing(report, lookup)
   enrichReportWithSelfMeta(report, lookup)
-  if (snapshot) {
-    enrichSnapshot(snapshot, lookup)
-    report.selfSnapshot = snapshot
-  }
+  report.downloadArtists = await loadDownloadArtists(sdk)
   try {
     await attachArtworkRefs(sdk, report)
   } catch {

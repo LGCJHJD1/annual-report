@@ -1,4 +1,4 @@
-import type {RawReport, RawStatRow, SeasonKey, SeasonProfileRow, SelfSnapshot} from './types.ts'
+import type {DownloadArtistRow, RawReport, RawStatRow, SeasonKey, SeasonProfileRow, SelfSnapshot} from './types.ts'
 
 export type {SeasonKey}
 
@@ -10,6 +10,7 @@ export type RankItem = {
   share: number
   artworkUrl?: string
   artworkRef?: string
+  compilation?: string[]
 }
 
 export type DayPoint = {
@@ -88,6 +89,7 @@ export type Report = {
   unmatchedArtistMs: number
   unmatchedArtistShare: number
   selfSnapshot: SelfSnapshot | null
+  downloadArtists: DownloadArtistRow[]
   persona: Persona
   warnings: string[]
 }
@@ -121,6 +123,7 @@ function deriveSeasonMood(
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0 分钟'
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`
   const totalMinutes = Math.round(ms / 60_000)
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
@@ -135,7 +138,7 @@ export function formatDurationShort(ms: number): string {
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   if (hours >= 100) return `${Math.round(hours)}h`
-  if (hours <= 0) return `${minutes}m`
+  if (hours <= 0) return minutes > 0 ? `${minutes}m` : `${Math.max(1, Math.round(ms / 1000))}s`
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`
 }
 
@@ -225,6 +228,7 @@ function toRankItem(
     ...item,
     ...(row.artworkUrl ? {artworkUrl: row.artworkUrl} : {}),
     ...(row.artworkRef ? {artworkRef: row.artworkRef} : {}),
+    ...(row.compilation?.length ? {compilation: row.compilation} : {}),
     share: shareOf(item, totalPlays, totalDurationMs, playsKnown)
   }
 }
@@ -243,7 +247,8 @@ function toRankItems(
       durationMs: row.durationMs ?? 0,
       playsKnown: row.plays !== null,
       artworkUrl: row.artworkUrl,
-      artworkRef: row.artworkRef
+      artworkRef: row.artworkRef,
+      compilation: row.compilation
     }))
     .filter(item =>
       item.label.length > 0 &&
@@ -266,6 +271,7 @@ function toRankItems(
     durationMs: item.durationMs,
     ...(item.artworkUrl ? {artworkUrl: item.artworkUrl} : {}),
     ...(item.artworkRef ? {artworkRef: item.artworkRef} : {}),
+    ...(item.compilation?.length ? {compilation: item.compilation} : {}),
     share: shareOf(item, totalPlays, totalDurationMs, playsKnown)
   }))
 }
@@ -559,6 +565,7 @@ export function deriveReport(raw: RawReport): Report {
     unmatchedArtistMs,
     unmatchedArtistShare,
     selfSnapshot: raw.selfSnapshot ?? null,
+    downloadArtists: raw.downloadArtists ?? [],
     persona,
     warnings: raw.warnings ?? []
   }

@@ -1,18 +1,23 @@
 /**
- * 本地模拟宿主：不启动 BiliMusic，也能跑通插件的自建统计链路。
- * 模拟玩家事件、播放状态、时间推进、B 站 view/tags 接口与 SDK 本地存储，
- * 最后分别输出「今年自建统计」与「往年宿主同步统计」的报告摘要。
+ * 本地模拟宿主：不启动 BiliMusic，也能验证元数据识别缓存与宿主统计读取。
+ *
+ * 当前自建系统只做标题/歌手/封面/合集章节识别，不再记录播放时长或次数；
+ * 年度报告始终读取宿主 statistics.query。本脚本同时验证：
+ * 1. 识别结果写入账号分区月度桶；
+ * 2. 只缓存元数据，不产生时长/次数；
+ * 3. 合集章节能从 player/v2 缓存；
+ * 4. 往年宿主统计读取正常。
  *
  * 运行：bun run mock
  */
 import type {PlayerState, Sdk, Track} from '@bilimusic/plugin-sdk'
 import {deriveReport} from '../src/report/derive.ts'
 import {loadYearReport} from '../src/report/stats.ts'
-import {buildRawReportFromBuckets, SELF_STATS_PREFIX, type MonthBucket} from '../src/selfstats/model.ts'
+import {buildMetaLookup, SELF_STATS_PREFIX, type MonthBucket} from '../src/selfstats/model.ts'
 import {loadSelfStatsBuckets, startSelfStatsTracker} from '../src/selfstats/tracker.ts'
 
 const realNow = Date.now
-let simulatedNow = Date.UTC(2026, 11, 27, 15, 59, 40) // 2026-12-27 23:59:40 Asia/Shanghai
+const simulatedNow = Date.UTC(2026, 11, 27, 15, 59, 40) // 2026-12-27 23:59:40 Asia/Shanghai
 Date.now = () => simulatedNow
 
 const checks: {name: string; pass: boolean; detail?: string}[] = []
@@ -69,20 +74,37 @@ const storage = {
 }
 
 // ---------------- 模拟 B 站接口 ----------------
-const fixtures: Record<string, {title: string; desc: string; owner: {name: string}; pic: string; tags: string[]}> = {
+type Fixture = {
+  title: string
+  desc: string
+  owner: {name: string}
+  pic: string
+  cid: number
+  tags: string[]
+  chapters: {from: number; to: number; content: string}[]
+}
+
+const fixtures: Record<string, Fixture> = {
   BV1j52jYhEre: {
     title: '银河快递/门尼《抑人》——e人其实也没你想的那么开啦！',
     desc: '分什么ie，不过都是面具罢了！',
     owner: {name: '音乐品鉴官'},
     pic: 'http://i0.hdslb.com/bfs/archive/test-a.jpg',
-    tags: ['音乐分享官', '听歌', '门尼', '银河快递']
+    cid: 1001,
+    tags: ['音乐分享官', '听歌', '门尼', '银河快递'],
+    chapters: [
+      {from: 0, to: 60_000, content: 'Good Time'},
+      {from: 60_000, to: 120_000, content: 'Payphone'}
+    ]
   },
   BV11Z421N7qE: {
     title: '【动态歌词排版】宝莲 | 野火杀我春在野 哪管日月不照我的天',
     desc: '歌曲：宝莲(我跨四海寻宝莲) - 刘烨溦\n软件：剪映',
     owner: {name: '铃宵天仙配'},
     pic: 'http://i0.hdslb.com/bfs/archive/test-b.jpg',
-    tags: ['歌词排版', '刘烨溦', '宝莲']
+    cid: 1002,
+    tags: ['歌词排版', '刘烨溦', '宝莲'],
+    chapters: []
   }
 }
 
@@ -93,13 +115,33 @@ const http = {
     const fixture = fixtures[bvid]
     if (!fixture) return {status: 404, headers: {}, data: {code: -404, message: 'not found'}}
     if (url.pathname.startsWith('/x/web-interface/view')) {
-      return {status: 200, headers: {}, data: {code: 0, data: fixture}}
+      return {
+        status: 200,
+        headers: {},
+        data: {
+          code: 0,
+          data: {
+            title: fixture.title,
+            desc: fixture.desc,
+            owner: fixture.owner,
+            pic: fixture.pic,
+            cid: fixture.cid
+          }
+        }
+      }
     }
     if (url.pathname.startsWith('/x/tag/archive/tags')) {
       return {
         status: 200,
         headers: {},
         data: {code: 0, data: fixture.tags.map(tag_name => ({tag_name}))}
+      }
+    }
+    if (url.pathname.startsWith('/x/player/v2')) {
+      return {
+        status: 200,
+        headers: {},
+        data: {code: 0, data: {view_points: fixture.chapters}}
       }
     }
     return {status: 404, headers: {}, data: {code: -404}}
@@ -140,7 +182,7 @@ const player = {
   }
 }
 
-// ---------------- 模拟往年宿主统计接口 ----------------
+// ---------------- 模拟宿主统计接口 ----------------
 const coverage = {
   timezone: 'Asia/Shanghai' as const,
   precision: 'day' as const,
@@ -149,36 +191,34 @@ const coverage = {
 }
 const statistics = {
   async query(input: {startMs: number; endMs: number; dimension: string}) {
+    const in2025 = input.startMs >= coverage.startMs && input.endMs <= coverage.endMs
+    const dayItems = in2025
+      ? [
+          {id: '2025-05-01', plays: 25, durationMs: 1_500_000},
+          {id: '2025-05-02', plays: 35, durationMs: 2_100_000}
+        ]
+      : []
+    const trackItems = in2025
+      ? [
+          {id: 'host:track:1', label: '晴天', plays: 40, durationMs: 2_400_000},
+          {id: 'host:track:2', label: '小星星', plays: 20, durationMs: 1_200_000}
+        ]
+      : []
+    const artistItems = in2025
+      ? [
+          {id: 'host:artist:1', label: '周杰伦', plays: 40, durationMs: 2_400_000},
+          {id: 'host:artist:2', label: '童声合唱团', plays: 20, durationMs: 1_200_000}
+        ]
+      : []
     switch (input.dimension) {
       case 'summary':
-        return {
-          items: [{id: 'summary', plays: 60, durationMs: 3_600_000}],
-          coverage
-        }
+        return {items: in2025 ? [{id: 'summary', plays: 60, durationMs: 3_600_000}] : [], coverage}
       case 'day':
-        return {
-          items: [
-            {id: '2025-05-01', plays: 25, durationMs: 1_500_000},
-            {id: '2025-05-02', plays: 35, durationMs: 2_100_000}
-          ],
-          coverage
-        }
+        return {items: dayItems, coverage}
       case 'track':
-        return {
-          items: [
-            {id: 'host:track:1', label: '晴天', plays: 40, durationMs: 2_400_000},
-            {id: 'host:track:2', label: '小星星', plays: 20, durationMs: 1_200_000}
-          ],
-          coverage
-        }
+        return {items: trackItems, coverage}
       case 'artist':
-        return {
-          items: [
-            {id: 'host:artist:1', label: '周杰伦', plays: 40, durationMs: 2_400_000},
-            {id: 'host:artist:2', label: '童声合唱团', plays: 20, durationMs: 1_200_000}
-          ],
-          coverage
-        }
+        return {items: artistItems, coverage}
       default:
         return {items: [], coverage}
     }
@@ -187,70 +227,44 @@ const statistics = {
 
 const fakeSdk = {storage, http, player, statistics} as unknown as Sdk
 
-function advance(ms: number): void {
-  simulatedNow += ms
-}
-
-function emitPosition(ms: number): void {
-  advance(ms)
-  emit('positionChanged', {positionMs: 0, durationMs: stateTrack?.durationMs}, simulatedNow)
-}
-
-const pause = (): void => {
-  stateStatus = 'paused'
-  emit('stateChanged', {track: stateTrack, status: 'paused', durationMs: stateTrack?.durationMs}, simulatedNow)
-}
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function main(): Promise<void> {
-  console.log('模拟宿主启动：2026-12-27 23:59:40（Asia/Shanghai），开始播放《抑人》')
+  console.log('模拟宿主启动：元数据识别缓存链路（不记录播放时长/次数）')
   const tracker = startSelfStatsTracker(fakeSdk)
-  // 等初始 getState 与第一次识别完成
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await wait(30)
 
-  // 播放 40 秒，刚好跨过午夜；有效播放门槛为 min(30s, 221s/2)=30s
-  for (let index = 0; index < 8; index += 1) emitPosition(5000)
-  pause()
-  await new Promise(resolve => setTimeout(resolve, 0))
-
-  // 暂停 10 秒不计时，然后切到《宝莲》播放 35 秒
-  advance(10_000)
+  // 切到第二首，等待识别完成
   stateTrack = trackB
   stateStatus = 'playing'
   emit('trackChanged', trackB, simulatedNow)
-  await new Promise(resolve => setTimeout(resolve, 10))
-  for (let index = 0; index < 7; index += 1) emitPosition(5000)
-  pause()
+  await wait(30)
+
   await tracker.stop()
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await wait(0)
 
   const storedKeys = [...store.keys()]
   console.log(`\n存储键：${storedKeys.join(', ')}`)
-  const bucket = store.get(`${SELF_STATS_PREFIX}2026-12`)?.value as MonthBucket
+  const bucket = store.get(`${SELF_STATS_PREFIX}2026-12`)?.value as MonthBucket | undefined
+  if (!bucket) throw new Error('未生成 2026-12 月度元数据桶')
 
   check('自建统计存储使用账号分区', observedPartitions.size === 1 && observedPartitions.has('account'), [...observedPartitions].join(','))
-  check('跨午夜拆成 2026-12-27 与 2026-12-28 两天', Boolean(bucket.days['2026-12-27']) && Boolean(bucket.days['2026-12-28']))
-  check('12-27 累计 20 秒', Math.abs((bucket.days['2026-12-27']?.seconds ?? 0) - 20) < 0.01, `${bucket.days['2026-12-27']?.seconds}s`)
-  check('12-28 累计 55 秒（20s + 35s）', Math.abs((bucket.days['2026-12-28']?.seconds ?? 0) - 55) < 0.01, `${bucket.days['2026-12-28']?.seconds}s`)
+  check('元数据桶包含两首已识别曲目', Object.keys(bucket.tracks).length === 2, Object.keys(bucket.tracks).join(', '))
+  check('不再记录播放天数/秒数', Object.keys(bucket.days).length === 0 && Object.values(bucket.tracks).every(item => item.seconds === 0 && item.plays === 0))
+
+  const metaA = Object.values(bucket.tracks).find(item => item.videoTitle?.includes('抑人'))
+  const metaB = Object.values(bucket.tracks).find(item => item.videoTitle?.includes('宝莲'))
+  check('《抑人》歌名解析正确', metaA?.song === '抑人', String(metaA?.song))
+  check('《抑人》歌手解析正确', metaA?.artist === '银河快递 / 门尼', String(metaA?.artist))
+  check('《抑人》封面 http 转 https', Boolean(metaA?.coverUrl?.startsWith('https://')), String(metaA?.coverUrl))
+  check('《抑人》缓存合集章节', metaA?.chapters?.length === 2, String(metaA?.chapters?.length))
+  check('《宝莲》歌名解析正确', metaB?.song === '宝莲', String(metaB?.song))
+  check('《宝莲》歌手解析正确', metaB?.artist === '刘烨溦', String(metaB?.artist))
+  check('曲目时长仍保留', metaA?.durationMs === 221_000 && metaB?.durationMs === 172_000)
 
   const buckets = await loadSelfStatsBuckets(fakeSdk, 2026)
-  const raw = buildRawReportFromBuckets(2026, buckets, ['self:artist:周杰伦'])
-  if (!raw) throw new Error('自建年报聚合失败')
-  const report = deriveReport(raw)
-  const trackLabels = report.topTracks.map(item => `${item.label}(${item.plays}次/${Math.round(item.durationMs / 1000)}s)`)
-
-  console.log('\n【今年 · 自建统计】')
-  console.log(`总时长：${Math.round(report.totalDurationMs / 1000)} 秒，有效播放：${report.totalPlays} 次`)
-  console.log(`歌曲：${trackLabels.join('、')}`)
-  console.log(`歌手：${report.topArtists.map(item => `${item.label}(${item.plays}次)`).join('、')}`)
-  console.log(`封面：${report.topTracks.map(item => `${item.label}=${item.artworkUrl}`).join(' | ')}`)
-  console.log(`月度歌手（12 月）：${report.monthlyArtists[11]?.artist?.label}`)
-  console.log(`四季单曲（冬）：${report.seasonTracks.winter?.label}`)
-
-  check('总时长 75 秒', Math.abs(report.totalDurationMs - 75_000) < 100, `${report.totalDurationMs}ms`)
-  check('总有效播放 2 次（各 1 次，不是每秒都算）', report.totalPlays === 2, String(report.totalPlays))
-  check('年度歌曲带封面且 http 已转 https', report.topTracks.every(item => Boolean(item.artworkUrl?.startsWith('https://'))))
-  check('歌手由标题/简介识别为 银河快递 / 门尼 与 刘烨溦', report.topArtists.some(item => item.label === '银河快递 / 门尼') && report.topArtists.some(item => item.label === '刘烨溦'))
-  check('月度歌手按当月时长取第一', report.monthlyArtists[11]?.artist?.label === '银河快递 / 门尼')
+  const lookup = buildMetaLookup(buckets)
+  check('宿主曲目可通过元数据 lookup 清洗', lookup.get('抑人')?.artist === '银河快递 / 门尼')
 
   console.log('\n【往年 · 宿主同步统计】')
   const hostRaw = await loadYearReport(fakeSdk, 2025)

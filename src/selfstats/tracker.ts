@@ -16,7 +16,7 @@ import {
 } from './model.ts'
 
 const DAY_MS = 86_400_000
-const MAX_EVENT_GAP_MS = 15_000
+const MAX_EVENT_GAP_MS = 20_000
 const FLUSH_INTERVAL_MS = 10_000
 const STORAGE_RETRIES = 4
 const STORAGE_PARTITION = 'account' as const
@@ -71,7 +71,14 @@ function parseBucket(value: unknown, month: string): MonthBucket {
 
 export type SelfStatsTracker = {
   flush: () => Promise<void>
+  tick: () => Promise<void>
   stop: () => Promise<void>
+}
+
+let activeTracker: SelfStatsTracker | null = null
+
+export async function tickActiveSelfStats(): Promise<void> {
+  if (activeTracker) await activeTracker.tick()
 }
 
 export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
@@ -189,30 +196,8 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
   }
 
   function addElapsed(atMs: number): void {
-    const now = Number.isFinite(atMs) ? atMs : Date.now()
-    const elapsedRaw = now - lastTickAt
-    lastTickAt = now
-    if (!playing || !currentKey || !currentMeta) return
-    if (elapsedRaw <= 0) return
-    const elapsed = Math.min(elapsedRaw, MAX_EVENT_GAP_MS)
-    const end = now
-    const start = end - elapsed
-    const segments = splitByShanghaiDay(start, end)
-    for (const segment of segments) {
-      addPending(segment.day, currentKey, currentMeta, segment.ms, 0)
-    }
-    sessionMs += elapsed
-    const threshold = currentDurationMs && currentDurationMs > 0
-      ? Math.min(30_000, currentDurationMs / 2)
-      : 30_000
-    if (!sessionCounted && sessionMs >= threshold) {
-      sessionCounted = true
-      addPending(shanghaiDay(now), currentKey, currentMeta, 0, 1)
-    }
-    if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
-      lastFlushAt = now
-      void queueFlush()
-    }
+    // 仅保留元数据识别；不再记录播放时长/次数（后台播放不可靠）
+    lastTickAt = Number.isFinite(atMs) ? atMs : Date.now()
   }
 
   async function recognize(trackKey: string, meta: TrackMeta, videoId: string): Promise<void> {
@@ -236,6 +221,7 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
           title?: string
           desc?: string
           pic?: string
+          cid?: number | string
           owner?: {name?: string}
         }
       }
@@ -265,8 +251,38 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
         // 标签只是辅助验证，失败不影响主解析
       }
 
+      let chapters: {from: number; to: number; title: string}[] | undefined
+      if (body.data.cid !== undefined && body.data.cid !== null) {
+        try {
+          const chapterResponse = await sdk.http.request({
+            url: `https://api.bilibili.com/x/player/v2?bvid=${encodeURIComponent(videoId)}&cid=${encodeURIComponent(String(body.data.cid))}`,
+            method: 'GET',
+            headers: requestHeaders,
+            responseType: 'json'
+          })
+          const chapterBody = chapterResponse.data as {
+            code?: number
+            data?: {view_points?: {from?: number; to?: number; content?: string}[]}
+          }
+          const points = chapterBody?.data?.view_points
+          if (chapterBody?.code === 0 && Array.isArray(points) && points.length > 1) {
+            const list = points
+              .map(point => ({
+                from: Number(point?.from) || 0,
+                to: Number(point?.to) || 0,
+                title: typeof point?.content === 'string' ? point.content.trim() : ''
+              }))
+              .filter(point => point.title.length > 0)
+            if (list.length > 0) chapters = list
+          }
+        } catch {
+          // 章节读取失败不影响歌曲/歌手识别
+        }
+      }
+
       const parsed = parseBilibiliSong({title, desc, uploader, tags})
-      const updated = applyRecognition(meta, parsed, title, uploader, coverUrl)
+      const recognized = applyRecognition(meta, parsed, title, uploader, coverUrl)
+      const updated = chapters?.length ? {...recognized, chapters} : recognized
       metaCache.set(trackKey, updated)
       recognition.set(trackKey, 'done')
       if (!active) return
@@ -368,21 +384,16 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
       const at = typeof event.atMs === 'number' ? event.atMs : Date.now()
       handleState(event.value, at)
     }))
-    register(sdk.player.on('positionChanged', event => {
-      const at = typeof event.atMs === 'number' ? event.atMs : Date.now()
-      if (!currentKey) return
-      if (typeof event.value.durationMs === 'number' && event.value.durationMs > 0) {
-        currentDurationMs = event.value.durationMs
-        if (currentMeta) currentMeta = {...currentMeta, durationMs: event.value.durationMs}
-      }
-      addElapsed(at)
-    }))
   } catch {
     // 无 player.read 权限时跳过监听
   }
   void syncState()
 
-  return {
+  const tracker: SelfStatsTracker = {
+    async tick(): Promise<void> {
+      await syncState()
+      await queueFlush()
+    },
     async flush(): Promise<void> {
       addElapsed(Date.now())
       await queueFlush()
@@ -391,6 +402,7 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
       if (!active) return
       addElapsed(Date.now())
       active = false
+      if (activeTracker === tracker) activeTracker = null
       for (const cleanup of cleanups) {
         try {
           cleanup()
@@ -402,6 +414,8 @@ export function startSelfStatsTracker(sdk: Sdk): SelfStatsTracker {
       await queueFlush()
     }
   }
+  activeTracker = tracker
+  return tracker
 }
 
 export async function loadAllSelfStatsBuckets(sdk: Sdk): Promise<MonthBucket[]> {

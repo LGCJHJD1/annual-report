@@ -23,10 +23,10 @@
   } = $props()
 
   const INFO: Record<SeasonKey, {word: string; cn: string; chapter: string; mood: [string, string]}> = {
-    spring: {word: '春天你喜欢', cn: '春天', chapter: 'CHAPTER 09', mood: ['🌱 春风路过你', '你也听完了整个春天']},
-    summer: {word: '夏天你喜欢', cn: '夏天', chapter: 'CHAPTER 10', mood: ['🌞 夏天把日光拉长', '好让音乐多停留一会儿']},
-    autumn: {word: '秋天你喜欢', cn: '秋天', chapter: 'CHAPTER 11', mood: ['🍂 秋日渐短', '音乐的故事却越来越长']},
-    winter: {word: '冬天你喜欢', cn: '冬天', chapter: 'CHAPTER 12', mood: ['⛄ 冬天越冷', '你和音乐靠得越近']}
+    spring: {word: '春天你喜欢', cn: '春天', chapter: 'CHAPTER 10', mood: ['🌱 春风路过你', '你也听完了整个春天']},
+    summer: {word: '夏天你喜欢', cn: '夏天', chapter: 'CHAPTER 11', mood: ['🌞 夏天把日光拉长', '好让音乐多停留一会儿']},
+    autumn: {word: '秋天你喜欢', cn: '秋天', chapter: 'CHAPTER 12', mood: ['🍂 秋日渐短', '音乐的故事却越来越长']},
+    winter: {word: '冬天你喜欢', cn: '冬天', chapter: 'CHAPTER 13', mood: ['⛄ 冬天越冷', '你和音乐靠得越近']}
   }
 
   const info = $derived(INFO[season])

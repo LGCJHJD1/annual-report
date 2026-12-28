@@ -17,6 +17,7 @@ export type ParsedSong = {
     | 'desc-credits'
     | 'desc-tags-dash'
     | 'title-dash'
+    | 'title-dash-tight'
     | 'title-tags-dash'
     | 'title-slash'
     | 'title-bracket'
@@ -259,6 +260,7 @@ export function parseBilibiliSong(meta: BiliMetadata): ParsedSong {
     const artists = splitArtists(dashMatch[1])
     let songText = dashMatch[2]
       .replace(/\s*[（(][^（()）]*(?:音楽|音乐|Music|作詞|作词|作曲|編曲|编曲|Vocal|CV|演唱|歌)[^（()）]*[）)]\s*$/iu, '')
+      .replace(/\s*[（(\[【][^（()）\[\]【】]*(?:official\s*(?:lyric|music)?\s*video|lyric\s*video|music\s*video|official\s*audio|audio|\bmv\b|\bpv\b|4k|hd|lyric)[^（()）\[\]【】]*[）)\]】]\s*$/iu, '')
       .trim()
     const featMatch = songText.match(/^(.+?)\s+(?:feat\.?|ft\.?)\s+(.+)$/iu)
     if (featMatch) {
@@ -278,6 +280,15 @@ export function parseBilibiliSong(meta: BiliMetadata): ParsedSong {
     const rightTags = usefulTagsIn(slashMatch[2], meta.tags ?? [])
     if (song && artists.length > 0 && artists.length <= 8 && (rightTags.length > 0 || artists.length <= 4)) {
       return {song, songAlias: null, artists, parsedBy: 'title-slash'}
+    }
+  }
+
+  const tightDash = stripped.match(/^([^\s\-–—]{1,20})[-–—]([^\-–—].*)$/u)
+  if (tightDash) {
+    const artist = tightDash[1].trim()
+    const song = tightDash[2].trim()
+    if (artist && song) {
+      return {song, songAlias: null, artists: [artist], parsedBy: 'title-dash-tight'}
     }
   }
 

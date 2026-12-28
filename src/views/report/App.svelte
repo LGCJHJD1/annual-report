@@ -27,16 +27,16 @@
     tracks: 2,
     artists: 3,
     artistWall: 4,
-    calendar: 5,
-    highlights: 6,
-    monthly: 7,
-    monthlyRhythm: 8,
-    spring: 9,
-    summer: 10,
-    autumn: 11,
-    winter: 12,
-    seasons: 13,
-    selfBuilt: 14,
+    downloadChart: 5,
+    calendar: 6,
+    highlights: 7,
+    monthly: 8,
+    monthlyRhythm: 9,
+    spring: 10,
+    summer: 11,
+    autumn: 12,
+    winter: 13,
+    seasons: 14,
     finale: 15
   } as const
   const slides = [
@@ -45,6 +45,7 @@
     '年度单曲',
     '年度歌手',
     '最爱歌手 TOP 10',
+    '下载榜',
     '年度听歌日历',
     '高光时刻',
     '月度最爱歌手',
@@ -54,7 +55,6 @@
     '秋',
     '冬',
     '四季占比',
-    '本机启用以来',
     '分享'
   ]
   const totalSlides = slides.length
@@ -78,6 +78,7 @@
   let year = $state(maxYear)
   let active = $state(0)
   let mode = $state<'dark' | 'light'>('dark')
+  let isFullscreen = $state(false)
   let exporting = $state(false)
   let copying = $state(false)
   let toast = $state('')
@@ -330,6 +331,11 @@
     return Math.max(5, Math.round((item.durationMs / Math.max(1, top.durationMs)) * 100))
   }
 
+  function downloadPercent(item: {songs: number}): number {
+    const top = report?.downloadArtists?.[0]?.songs ?? 1
+    return Math.max(5, Math.round((item.songs / Math.max(1, top)) * 100))
+  }
+
   function artistPercent(item: RankItem): number {
     if (!report || report.topArtists.length === 0) return 0
     const top = report.topArtists[0]
@@ -351,9 +357,15 @@
     return formatDuration(month.durationMs)
   }
 
+  function wallNameClass(label: string): string {
+    const length = Array.from(label).length
+    return length > 7 || /[/／]/u.test(label) ? 'aw-name compact' : 'aw-name'
+  }
+
   function rankMeta(item: RankItem): string {
     if (!report) return ''
     const parts: string[] = []
+    if (item.compilation && item.compilation.length > 1) parts.push(`合集 ${item.compilation.length} 首`)
     if (report.playsKnown && item.plays > 0) parts.push(`${formatPlays(item.plays)} 次播放`)
     parts.push(formatDurationShort(item.durationMs))
     return parts.join(' · ')
@@ -409,6 +421,36 @@
     }
   }
 
+  function currentFullscreenElement(): Element | null {
+    return document.fullscreenElement ?? (document as Document & {webkitFullscreenElement?: Element | null}).webkitFullscreenElement ?? null
+  }
+
+  function syncFullscreen(): void {
+    isFullscreen = Boolean(currentFullscreenElement())
+  }
+
+  async function toggleFullscreen(): Promise<void> {
+    try {
+      if (currentFullscreenElement()) {
+        const doc = document as Document & {webkitExitFullscreen?: () => Promise<void> | void}
+        if (document.exitFullscreen) await document.exitFullscreen()
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen()
+        syncFullscreen()
+        return
+      }
+      const root = document.documentElement as HTMLElement & {webkitRequestFullscreen?: () => Promise<void> | void}
+      if (root.requestFullscreen) await root.requestFullscreen()
+      else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen()
+      else {
+        showToast('当前设备不支持页面全屏，可使用系统全屏/横屏')
+        return
+      }
+      syncFullscreen()
+    } catch {
+      showToast('当前设备不支持页面全屏，可使用系统全屏/横屏')
+    }
+  }
+
   onMount(() => {
     let disposed = false
     const init = async () => {
@@ -438,9 +480,14 @@
     }
     void init()
     window.addEventListener('keydown', handleKeydown)
+    document.addEventListener('fullscreenchange', syncFullscreen)
+    document.addEventListener('webkitfullscreenchange', syncFullscreen)
+    syncFullscreen()
     return () => {
       disposed = true
       window.removeEventListener('keydown', handleKeydown)
+      document.removeEventListener('fullscreenchange', syncFullscreen)
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen)
       clearTimeout(toastTimer)
       if (scrollFrame) cancelAnimationFrame(scrollFrame)
     }
@@ -471,7 +518,8 @@
       <p class="state-sub">{error}</p>
       <div class="state-actions">
         <button class="btn primary" onclick={() => load(year, false)}>重试</button>
-        <button class="btn ghost" onclick={() => switchYear(-1)}>看看 {year - 1} 年</button>
+        <button class="btn ghost" onclick={() => switchYear(-1)} disabled={year <= minYear}>‹ {year - 1} 年</button>
+        <button class="btn ghost" onclick={() => switchYear(1)} disabled={year >= maxYear}>{year + 1} 年 ›</button>
       </div>
     </div>
   {:else if report && !report.hasData}
@@ -480,7 +528,11 @@
       <p class="state-title">这一年还没有留下听歌记录</p>
       <p class="state-sub">去听几首歌吧，或者换一年看看。统计按 BiliMusic 当前登录账号的记录计算。</p>
       <div class="state-actions">
-        <button class="btn primary" onclick={() => switchYear(-1)} disabled={year <= minYear}>查看 {year - 1} 年</button>
+        <button class="btn ghost" onclick={() => switchYear(-1)} disabled={year <= minYear}>‹ {year - 1} 年</button>
+        <span class="state-year">{year}</span>
+        <button class="btn ghost" onclick={() => switchYear(1)} disabled={year >= maxYear}>{year + 1} 年 ›</button>
+      </div>
+      <div class="state-actions">
         <button class="btn ghost" onclick={() => load(year, false)}>刷新</button>
       </div>
     </div>
@@ -490,10 +542,28 @@
         <span class="brand-dot"></span>
         <span>BILIMUSIC · 年度报告</span>
       </div>
-      <div class="year-switch" aria-label="切换年份">
-        <button onclick={() => switchYear(-1)} disabled={loading || year <= minYear} aria-label="上一年">‹</button>
-        <span class="year-value">{year}</span>
-        <button onclick={() => switchYear(1)} disabled={loading || year >= maxYear} aria-label="下一年">›</button>
+      <div class="topbar-actions">
+        <button
+          class="fullscreen-btn"
+          onclick={toggleFullscreen}
+          title={isFullscreen ? '退出全屏' : '全屏显示'}
+          aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+        >
+          {#if isFullscreen}
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9h6V3M21 9h-6V3M3 15h6v6M21 15h-6v6" />
+            </svg>
+          {/if}
+        </button>
+        <div class="year-switch" aria-label="切换年份">
+          <button onclick={() => switchYear(-1)} disabled={loading || year <= minYear} aria-label="上一年">‹</button>
+          <span class="year-value">{year}</span>
+          <button onclick={() => switchYear(1)} disabled={loading || year >= maxYear} aria-label="下一年">›</button>
+        </div>
       </div>
     </header>
 
@@ -605,6 +675,9 @@
                 {#if report.playsKnown && topTrack.plays > 0}
                   <p class="hero-note">占全年播放的 {Math.round(topTrack.share * 100)}%</p>
                 {/if}
+                {#if topTrack.compilation && topTrack.compilation.length > 1}
+                  <p class="hero-note" title={topTrack.compilation.join(' / ')}>合集章节：{topTrack.compilation.slice(0, 4).join(' / ')}{#if topTrack.compilation.length > 4} 等 {topTrack.compilation.length} 首{/if}</p>
+                {/if}
               </div>
             </div>
             {#if report.topTracks.length > 1}
@@ -708,7 +781,7 @@
                   <div class="aw-cover">
                     <Cover seed={entry.item.id + entry.item.label} glyph={entry.item.label} caption={entry.item.label} />
                   </div>
-                  <h3 class="aw-name">{entry.item.label}</h3>
+                  <h3 class={wallNameClass(entry.item.label)}>{entry.item.label}</h3>
                   <div class="aw-plays">
                     <strong>{report.playsKnown && entry.item.plays > 0 ? formatPlays(entry.item.plays) : formatDurationShort(entry.item.durationMs)}</strong>
                     {#if report.playsKnown && entry.item.plays > 0}<span>次</span>{/if}
@@ -729,10 +802,45 @@
 
 
 
-      <!-- 5 年度听歌日历 -->
+      <!-- 5 下载榜 -->
+      <section class={`slide ${active === SLIDE.downloadChart ? 'active' : ''}`}>
+        <div class="slide-inner">
+          <p class="eyebrow reveal">CHAPTER 05 · 下载榜</p>
+          <h2 class="section-title reveal d1">下载歌曲最多的歌手</h2>
+          <p class="self-range reveal d1">按当前下载库中已完成的歌曲数排序，仅统计本机下载记录</p>
+          {#if report.downloadArtists.length > 0}
+            <div class="download-list reveal d2">
+              {#each report.downloadArtists.slice(0, 5) as item, index (item.label)}
+                <div class="download-row">
+                  <span class="rank-no">{index + 1}</span>
+                  <div class="dl-avatar">
+                    <Cover seed={item.label} glyph={item.label} caption={item.label} />
+                  </div>
+                  <div class="rank-main">
+                    <div class="rank-head">
+                      <span class="rank-title">{item.label}</span>
+                      <span class="rank-meta">{item.songs} 首 · {formatDurationShort(item.durationMs)}</span>
+                    </div>
+                    <div class="bar-track">
+                      <div class="bar-fill dl-fill" style={`width:${downloadPercent(item)}%`}></div>
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="glass empty-card reveal d1">
+              <h3>暂无下载歌曲</h3>
+              <p>在 BiliMusic 下载完成的歌曲会出现在这里，并按歌手汇总已下载歌曲数。</p>
+            </div>
+          {/if}
+        </div>
+      </section>
+
+      <!-- 6 年度听歌日历 -->
       <section class={`slide ${active === SLIDE.calendar ? 'active' : ''}`}>
         <div class="slide-inner">
-          <p class="eyebrow reveal">CHAPTER 05 · 年度听歌日历</p>
+          <p class="eyebrow reveal">CHAPTER 06 · 年度听歌日历</p>
           <h2 class="section-title reveal d1">{report.year} 年的每一天</h2>
 
           <div class="glass calendar-card calendar-big reveal d2">
@@ -777,10 +885,10 @@
 
 
 
-      <!-- 6 高光时刻 -->
+      <!-- 7 高光时刻 -->
       <section class={`slide ${active === SLIDE.highlights ? 'active' : ''}`}>
         <div class="slide-inner">
-          <p class="eyebrow reveal">CHAPTER 06 · 高光时刻</p>
+          <p class="eyebrow reveal">CHAPTER 07 · 高光时刻</p>
           <h2 class="section-title reveal d1">那些值得记住的瞬间</h2>
           <div class="highlight-grid">
             <div class="glass highlight-card reveal d2">
@@ -838,10 +946,10 @@
 
 
 
-      <!-- 7 月度最爱歌手 -->
+      <!-- 8 月度最爱歌手 -->
       <section class={`slide ${active === SLIDE.monthly ? 'active' : ''}`}>
         <div class="slide-inner monthly-inner">
-          <p class="eyebrow reveal">CHAPTER 07 · 月度最爱歌手</p>
+          <p class="eyebrow reveal">CHAPTER 08 · 月度最爱歌手</p>
           <div class="monthly-head reveal d1">
             <h2 class="section-title">{report.year} 月度听歌</h2>
             <span class="chart-note">根据每个月的听歌时长</span>
@@ -892,10 +1000,10 @@
 
 
 
-      <!-- 8 月度听歌节奏 -->
+      <!-- 9 月度听歌节奏 -->
       <section class={`slide ${active === SLIDE.monthlyRhythm ? 'active' : ''}`}>
         <div class="slide-inner">
-          <p class="eyebrow reveal">CHAPTER 08 · 月度听歌节奏</p>
+          <p class="eyebrow reveal">CHAPTER 09 · 月度听歌节奏</p>
           <h2 class="section-title reveal d1">十二个月的旋律起伏</h2>
 
           <div class="glass chart-card month-chart-card reveal d2">
@@ -937,7 +1045,7 @@
 
 
 
-      <!-- 9-12 四季单曲 -->
+      <!-- 10-13 四季单曲 -->
       <SeasonSlide season="spring" active={active === SLIDE.spring} year={report.year} track={report.seasonTracks.spring} playsKnown={report.playsKnown} />
       <SeasonSlide season="summer" active={active === SLIDE.summer} year={report.year} track={report.seasonTracks.summer} playsKnown={report.playsKnown} />
       <SeasonSlide season="autumn" active={active === SLIDE.autumn} year={report.year} track={report.seasonTracks.autumn} playsKnown={report.playsKnown} />
@@ -947,12 +1055,12 @@
 
 
 
-      <!-- 13 四季听歌占比 -->
+      <!-- 14 四季听歌占比 -->
       <section class={`slide share-seasons-slide ${active === SLIDE.seasons ? 'active' : ''}`}>
         <div class="ss-root">
           <div class="ss-block ss-winter" style={`flex:${Math.max(seasonShow.winter.percent, 1)} 1 0%`}>
             <div class="ss-head">
-              <p class="ss-eyebrow">CHAPTER 13 · 你的 {report.year}</p>
+              <p class="ss-eyebrow">CHAPTER 14 · 你的 {report.year}</p>
               <h2 class="ss-title">四季听歌占比</h2>
             </div>
             <div class="ss-body" title={`${seasonShow.winter.artistCount} 位歌手 · ${seasonShow.winter.trackCount} 首歌 · 最爱歌手占比 ${Math.round(seasonShow.winter.topArtistShare * 100)}%`}>
@@ -992,74 +1100,6 @@
 
 
 
-
-      <!-- 14 本机启用以来 -->
-      <section class={`slide ${active === SLIDE.selfBuilt ? 'active' : ''}`}>
-        <div class="slide-inner">
-          <p class="eyebrow reveal">APPENDIX · 本机启用以来</p>
-          <h2 class="section-title reveal d1">插件本机记录</h2>
-          {#if report.selfSnapshot}
-            <p class="self-range reveal d1">
-              自 {report.selfSnapshot.startDay} 至 {report.selfSnapshot.endDay} · 仅本机当前账号，不参与上方年度宿主统计
-            </p>
-            <div class="stat-grid self-stats reveal d2">
-              <div class="glass stat-card">
-                <span class="stat-label">自建总时长</span>
-                <strong class="stat-value small">{formatDuration(report.selfSnapshot.totalDurationMs)}</strong>
-                <span class="stat-hint">本机累计</span>
-              </div>
-              <div class="glass stat-card">
-                <span class="stat-label">有效播放</span>
-                <strong class="stat-value">{report.selfSnapshot.totalPlays}</strong>
-                <span class="stat-hint">次</span>
-              </div>
-              <div class="glass stat-card">
-                <span class="stat-label">活跃天数</span>
-                <strong class="stat-value">{report.selfSnapshot.activeDays}</strong>
-                <span class="stat-hint">天</span>
-              </div>
-            </div>
-            <div class="self-columns reveal d3">
-              <div class="glass self-panel">
-                <div class="chart-head"><span>本机最常听歌曲</span></div>
-                <div class="self-list">
-                  {#each report.selfSnapshot.topTracks.slice(0, 5) as item, index (index)}
-                    <div class="self-row">
-                      <span class="rank-no">{index + 1}</span>
-                      <div class="rank-thumb"><Cover seed={item.label} glyph={item.label} caption={item.label} src={item.artworkUrl} artworkRef={item.artworkRef} /></div>
-                      <div class="self-row-main">
-                        <span class="rank-title">{item.label}</span>
-                        <span class="rank-meta">{item.artist ? `${item.artist} · ` : ''}{item.plays} 次 · {formatDurationShort(item.durationMs)}</span>
-                      </div>
-                    </div>
-                  {/each}
-                  {#if report.selfSnapshot.topTracks.length === 0}<p class="self-empty">暂无自建曲目记录</p>{/if}
-                </div>
-              </div>
-              <div class="glass self-panel">
-                <div class="chart-head"><span>本机最常听歌手</span></div>
-                <div class="self-list">
-                  {#each report.selfSnapshot.topArtists.slice(0, 5) as item, index (index)}
-                    <div class="self-row">
-                      <span class="rank-no">{index + 1}</span>
-                      <div class="self-row-main">
-                        <span class="rank-title">{item.label}</span>
-                        <span class="rank-meta">{item.plays} 次 · {formatDurationShort(item.durationMs)}</span>
-                      </div>
-                    </div>
-                  {/each}
-                  {#if report.selfSnapshot.topArtists.length === 0}<p class="self-empty">暂无自建歌手记录</p>{/if}
-                </div>
-              </div>
-            </div>
-          {:else}
-            <div class="glass empty-card reveal d1">
-              <h3>还没有本机自建记录</h3>
-              <p>插件启用后播放歌曲会自动记录；自建统计只保存在本机当前应用账号，不参与年度宿主统计。</p>
-            </div>
-          {/if}
-        </div>
-      </section>
 
       <!-- 15 分享 -->
       <section class={`slide ${active === SLIDE.finale ? 'active' : ''}`}>
@@ -1295,6 +1335,14 @@
     margin-top: 12px;
     flex-wrap: wrap;
     justify-content: center;
+    align-items: center;
+  }
+  .state-year {
+    min-width: 64px;
+    text-align: center;
+    font-size: 18px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
   }
   .eq {
     display: flex;
@@ -1347,6 +1395,44 @@
     border-radius: 50%;
     background: var(--accent);
     box-shadow: 0 0 12px var(--accent);
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: auto;
+  }
+  .fullscreen-btn {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    backdrop-filter: blur(18px);
+    cursor: pointer;
+    transition: background 0.2s, transform 0.16s;
+    padding: 0;
+  }
+  .fullscreen-btn:hover {
+    background: var(--card-strong);
+    transform: translateY(-1px);
+  }
+  .fullscreen-btn svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .app.pastel .fullscreen-btn {
+    background: rgba(255, 255, 255, 0.55);
+    border-color: rgba(20, 16, 32, 0.12);
+    color: #1a1226;
   }
   .year-switch {
     display: flex;
@@ -2114,7 +2200,7 @@
   .aw-name {
     margin: 0;
     writing-mode: vertical-rl;
-    text-orientation: upright;
+    text-orientation: mixed;
     font-size: clamp(12px, 1.9vw, 17px);
     font-weight: 800;
     letter-spacing: 0.04em;
@@ -2122,6 +2208,11 @@
     max-height: 92px;
     overflow: hidden;
     white-space: nowrap;
+  }
+  .aw-name.compact {
+    font-size: clamp(9px, 1.5vw, 14px);
+    letter-spacing: 0;
+    max-height: 104px;
   }
   .aw-plays {
     display: flex;
@@ -2139,6 +2230,35 @@
     font-size: 10px;
     font-weight: 600;
     opacity: 0.7;
+  }
+
+  .download-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .download-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: 18px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .dl-avatar {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    overflow: hidden;
+  }
+  .dl-avatar :global(.cover) {
+    border-radius: 50%;
+    box-shadow: none;
+  }
+  .dl-fill {
+    background: linear-gradient(90deg, var(--gold), var(--accent));
   }
 
   /* 月度最爱歌手 */
@@ -2854,6 +2974,19 @@
     .monthly-head .section-title {
       font-size: 22px;
     }
+    .download-row {
+      padding: 10px 12px;
+      gap: 8px;
+    }
+    .downlload-row .rank-meta,
+    .download-row .rank-meta {
+      display: inline;
+      font-size: 10px;
+    }
+    .dl-avatar {
+      width: 32px;
+      height: 32px;
+    }
     .self-range {
       font-size: 10px;
       margin: -4px 0 0;
@@ -2914,6 +3047,10 @@
       font-size: 12px;
       letter-spacing: 0;
       max-height: 76px;
+    }
+    .aw-name.compact {
+      font-size: 10px;
+      max-height: 84px;
     }
     .aw-plays strong {
       font-size: 14px;

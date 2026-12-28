@@ -8,6 +8,8 @@ export type RawStatRow = {
   artworkUrl?: string
   /** 宿主页面授权后的封面引用（view.resolveArtwork 使用） */
   artworkRef?: string
+  /** 合集视频的章节歌名列表 */
+  compilation?: string[]
 }
 
 export type SnapshotTrack = {
@@ -17,6 +19,12 @@ export type SnapshotTrack = {
   durationMs: number
   artworkUrl?: string
   artworkRef?: string
+}
+
+export type DownloadArtistRow = {
+  label: string
+  songs: number
+  durationMs: number
 }
 
 export type SnapshotArtist = {
@@ -78,6 +86,8 @@ export type RawReport = {
   unmatchedArtist?: RawStatRow | null
   /** 本机启用以来的自建统计快照，独立展示 */
   selfSnapshot?: SelfSnapshot | null
+  /** 下载库中按歌手汇总的已下载歌曲数 */
+  downloadArtists?: DownloadArtistRow[]
   coverage?: RawCoverage
   warnings: string[]
 }
